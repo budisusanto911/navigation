@@ -1,0 +1,11 @@
+{
+  "name": "AI Navigasi",
+  "short_name": "AI Navigasi",
+  "description": "Co-pilot navigasi anti-nyasar berbasis AI",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b5fff",
+  "theme_color": "#0b5fff",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}

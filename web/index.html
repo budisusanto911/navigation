@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="id" data-theme="auto">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+  <meta name="theme-color" content="#0b5fff" />
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+  <link rel="preconnect" href="https://tile.openstreetmap.org" crossorigin />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/icon.svg" />
+  <title>AI Navigasi</title>
+</head>
+<body>
+  <div id="map" aria-label="Peta"></div>
+  <div id="hint" hidden></div>
+
+  <header id="hud" hidden aria-live="assertive">
+    <div class="hud-top">
+      <div class="hud-main">
+        <div id="hudArrow" aria-hidden="true">↑</div>
+        <div class="hud-txt"><div id="hudDist">--</div><div id="hudRoad"></div></div>
+      </div>
+      <div id="juncWrap" hidden>
+        <div id="juncMap"></div>
+        <div id="juncLabel"></div>
+      </div>
+    </div>
+    <div id="hudInstr"></div>
+    <div id="hudLm" hidden></div>
+    <div id="hudLanes" aria-hidden="true"></div>
+    <div id="hudProg" hidden><div id="hudProgBar"></div></div>
+    <div id="hudBadge" hidden>⚠ Percabangan / flyover — hati-hati</div>
+    <div id="hudBanner" hidden></div>
+  </header>
+
+  <div id="chips">
+    <button id="chipNet" class="chip" title="Status koneksi">● Online</button>
+    <button id="chipTheme" class="chip" title="Tema">🌓</button>
+    <button id="chipSim" class="chip" title="Simulator GPS">🧪</button>
+  </div>
+  <div id="perf" hidden></div>
+  <button id="recenter" hidden aria-label="Pusatkan peta">⌖</button>
+
+  <aside id="sim" hidden>
+    <b>Simulator GPS</b>
+    <div class="row">
+      <button id="simPlay">▶</button>
+      <button data-sp="1" class="on">1x</button><button data-sp="2">2x</button><button data-sp="5">5x</button>
+    </div>
+    <button id="simWrong">🚧 Simulasi Salah Belok</button>
+    <button id="simOffline">📴 Simulasi Putus Sinyal</button>
+  </aside>
+
+  <main id="sheet">
+    <section id="sPlan">
+      <h1>AI Navigasi <small>anti-nyasar</small></h1>
+      <label>Dari
+        <div class="row"><input id="inOrigin" placeholder="Lokasi saya" autocomplete="off" /><button id="btnLoc" aria-label="Pakai lokasi saya">📍</button></div>
+      </label>
+      <label>Ke
+        <div class="row"><input id="inDest" placeholder="Cari tempat / tempel link Google Maps" autocomplete="off" /><button id="btnFav" aria-label="Simpan favorit">⭐</button></div>
+      </label>
+      <ul id="suggest"></ul>
+      <div id="favs"></div>
+      <div class="row seg" id="vehicle"><button data-v="MOTOR" class="on">🏍 Motor</button><button data-v="CAR">🚗 Mobil</button></div>
+      <select id="pref" aria-label="Preferensi"><option value="ANTI_NYASAR">Anti-Nyasar (disarankan)</option><option value="FASTEST">Tercepat</option><option value="MAIN_ROADS">Utamakan jalan besar</option></select>
+      <button id="btnFind" class="primary">Cari Rute</button>
+    </section>
+
+    <section id="sRoutes" hidden>
+      <div id="routeCards"></div>
+      <button id="btnStart" class="primary">Mulai Navigasi</button>
+      <button id="btnBack" class="ghost">Ubah tujuan</button>
+    </section>
+
+    <section id="sNav" hidden>
+      <div id="navEta"></div>
+      <button id="btnFaster" class="primary" hidden></button>
+      <div class="row">
+        <button id="btnClarify" class="big" style="flex:1">🤔 Bingung?</button>
+        <button id="btnAvoid" class="big" style="flex:1">🚧 Macet / Jalan Lain</button>
+      </div>
+      <div class="row" style="margin-top:8px"><button id="btnMute" aria-label="Suara">🔊</button><button id="btnStop" class="danger">Berhenti</button></div>
+      <ul id="turnList"></ul>
+    </section>
+
+    <section id="sArrived" hidden>
+      <h2 id="arrTitle">Sudah sampai 🎉</h2>
+      <button id="btnDone" class="primary">Selesai</button>
+    </section>
+  </main>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
