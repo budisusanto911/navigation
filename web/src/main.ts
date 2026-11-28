@@ -172,8 +172,8 @@ function onGpsFix(fix: GpsFix) {
   const evs = localEng.update(fix);
   const p = localEng.progress;
   const nxt = localEng.steps[p.stepIndex];
-  const zoom = p.distToNext < 400 ? 17 : 15;
-  map.setUser(fix, fix.heading, follow, zoom);
+  const zoom = p.distToNext < 400 ? 17 : 16;
+  map.setUser(fix, fix.heading, follow, zoom, true);
   $('hudDist').textContent = roundDist(p.distToNext);
   $('hudRoad').textContent = nxt?.roadName || 'Ikuti jalur';
   const prog = $('hudProg');
@@ -196,7 +196,11 @@ function onGpsFix(fix: GpsFix) {
     }
   }
   const remMin = Math.max(1, Math.round((p.remaining / bundle.distanceMeters) * (bundle.durationSec / 60)));
-  $('navEta').textContent = `${remMin} mnt · ${(p.remaining / 1000).toFixed(1)} km tersisa`;
+  const etaDt = new Date(Date.now() + remMin * 60_000);
+  const etaStr = `${String(etaDt.getHours()).padStart(2, '0')}:${String(etaDt.getMinutes()).padStart(2, '0')}`;
+  const spdKmh = Math.round((fix.speedMps || 0) * 3.6);
+  const pct = Math.min(100, Math.max(0, Math.round(((bundle.distanceMeters - p.remaining) / Math.max(1, bundle.distanceMeters)) * 100)));
+  $('navEta').innerHTML = `<div class="eta-row"><div><b>${etaStr}</b><small>tiba</small></div><div><b>${remMin} mnt</b><small>sisa</small></div><div><b>${roundDist(p.remaining)}</b><small>jarak</small></div><div class="eta-spd"><b>${spdKmh}</b><small>km/j</small></div></div><div class="eta-bar"><span style="width:${pct}%"></span></div>`;
 
   // Adaptive polling: throttle WS sends on straight stretches (>500m from turn)
   const interval = p.distToNext > 500 && p.offMeters < 20 ? 3000 : 1000;
@@ -785,10 +789,16 @@ async function init() {
     }
   }
 
-  $('tabChat').onclick = () => setTab('chat');
-  $('tabSaved').onclick = () => setTab('saved');
-  $('tabRecents').onclick = () => setTab('recents');
-  $('btnManual').onclick = () => setTab($('manualBox').hidden ? 'manual' : 'chat');
+  function toggleMin(min?: boolean) {
+    const next = min ?? !$('sheet').classList.contains('min');
+    $('sheet').classList.toggle('min', next);
+    document.body.classList.toggle('panel-min', next);
+  }
+  $('btnMin').onclick = () => toggleMin(true);
+  $('tabChat').onclick = () => { const wasMin = $('sheet').classList.contains('min'); if (!wasMin && $('tabChat').classList.contains('on')) toggleMin(true); else { toggleMin(false); setTab('chat'); } };
+  $('tabSaved').onclick = () => { toggleMin(false); setTab('saved'); };
+  $('tabRecents').onclick = () => { toggleMin(false); setTab('recents'); };
+  $('btnManual').onclick = () => { toggleMin(false); setTab($('manualBox').hidden ? 'manual' : 'chat'); };
   $('btnNewChat').onclick = () => {
     $('agentLog').innerHTML = '';
     agentHistory.length = 0;

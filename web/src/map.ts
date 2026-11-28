@@ -11,7 +11,7 @@ export interface MapAdapter {
   setTurns(pins: TurnPin[]): void;
   focusTurn(idx: number, html: string): void;
   showJunction(el: HTMLElement, center: LatLng, pts: LatLng[]): void;
-  setUser(p: LatLng, heading: number, follow: boolean, zoom?: number): void;
+  setUser(p: LatLng, heading: number, follow: boolean, zoom?: number, navMode?: boolean): void;
   fit(pts: LatLng[]): void;
 }
 
@@ -105,16 +105,33 @@ export class OsmMapAdapter implements MapAdapter {
     this.map.setView(m.getLatLng(), 18, { animate: true });
     m.bindPopup(html, { minWidth: 210, maxWidth: 280 }).openPopup();
   }
-  setUser(p: LatLng, heading: number, follow: boolean, zoom?: number) {
+  setUser(p: LatLng, heading: number, follow: boolean, zoom?: number, navMode = false) {
     if (!this.me) {
-      const icon = this.L.divIcon({ className: 'me', html: '<div>▲</div>', iconSize: [28, 28], iconAnchor: [14, 14] });
+      const icon = this.L.divIcon({
+        className: 'me',
+        html: '<div class="me-halo"><svg viewBox="0 0 24 24" width="24" height="24"><path d="M12 2L4.5 20.5 12 17l7.5 3.5z" fill="#0b8f8c" stroke="#fff" stroke-width="2" stroke-linejoin="round"/></svg></div>',
+        iconSize: [44, 44],
+        iconAnchor: [22, 22],
+      });
       this.me = this.L.marker([p.lat, p.lng], { icon }).addTo(this.map);
-      this.arrow = this.me.getElement()?.firstElementChild as HTMLElement | undefined;
+      this.arrow = this.me.getElement()?.querySelector('svg') as HTMLElement | undefined;
     } else {
       this.me.setLatLng([p.lat, p.lng]);
     }
     if (this.arrow) this.arrow.style.transform = `rotate(${Math.round(heading)}deg)`;
-    if (follow) this.map.setView([p.lat, p.lng], zoom ?? this.map.getZoom(), { animate: true });
+    if (follow) {
+      const z = zoom ?? this.map.getZoom();
+      if (navMode) {
+        // Offset camera ahead of heading so the puck sits in the lower ~30% and shows the road ahead
+        const lookM = z >= 17 ? 110 : 220;
+        const rad = (heading * Math.PI) / 180;
+        const dLat = (lookM * Math.cos(rad)) / 111_320;
+        const dLng = (lookM * Math.sin(rad)) / (111_320 * Math.cos((p.lat * Math.PI) / 180));
+        this.map.setView([p.lat + dLat, p.lng + dLng], z, { animate: true });
+      } else {
+        this.map.setView([p.lat, p.lng], z, { animate: true });
+      }
+    }
   }
   fit(pts: LatLng[]) {
     if (pts.length) this.map.fitBounds(pts.map((p) => [p.lat, p.lng] as [number, number]), { padding: [48, 48] });

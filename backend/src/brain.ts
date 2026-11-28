@@ -229,7 +229,7 @@ export class Brain {
     const fastest = [...ms].sort((a, b) => a.durationMin - b.durationMin)[0]?.id;
     const options: RouteOption[] = ms.map((m: Metrics, i) => {
       const it = analysis.items[m.id];
-      const badge = it.badge || (m.id === analysis.recommendedId ? 'Paling Mudah' : m.id === fastest ? 'Tercepat' : m.narrowRatio > 0.3 ? 'Banyak Jalan Kecil' : 'Alternatif');
+      const badge = it.badge || (m.id === analysis.recommendedId ? 'Paling Mudah' : m.id === fastest ? 'Tercepat' : m.narrowRatio > 0.3 ? 'Jalur Tikus' : 'Alternatif');
       return {
         id: m.id,
         durationMin: m.durationMin,

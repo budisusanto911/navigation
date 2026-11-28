@@ -52,7 +52,7 @@ export const agentChatReqSchema = z.object({
       distanceKm: num,
       antiNyasarScore: num,
       mainRoads: z.array(z.string().max(80)).max(5),
-    })).max(5).optional(),
+    })).max(8).optional(),
     selectedRouteId: id.optional(),
   }),
   history: z.array(z.object({

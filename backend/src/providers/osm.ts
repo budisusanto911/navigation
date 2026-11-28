@@ -7,11 +7,12 @@ const UA = 'AI-Navigation/0.1 (self-hosted navigation co-pilot)';
 
 const LM_RANK: Array<[RegExp, number]> = [
   [/spbu|pom bensin|pertamina|shell|bp|vivo/i, 1],
-  [/indomaret|alfamart|alfamidi|supermarket|mall/i, 2],
+  [/indomaret|alfamart|alfamidi|lawson|familymart|circle k|supermarket|mall/i, 2],
   [/halte|stasiun|terminal/i, 3],
-  [/masjid|mushola|gereja|vihara|pura/i, 4],
-  [/sd |smp|sma|smk|sekolah|universitas/i, 5],
-  [/rs |rumah sakit|klinik|apotek|bank|bca|bri|mandiri|bni/i, 6],
+  [/masjid|mushola|mushala|gereja|vihara|pura/i, 4],
+  [/cafe|coffee|kopi|starbucks|janji jiwa|kenangan|fore|tuku|warkop/i, 5],
+  [/sd |smp|sma|smk|sekolah|universitas/i, 6],
+  [/rs |rumah sakit|klinik|apotek|bank|bca|bri|mandiri|bni/i, 7],
 ];
 const rankLm = (name: string) => LM_RANK.find(([re]) => re.test(name))?.[1] ?? 9;
 
@@ -83,6 +84,19 @@ export class FreePlaces implements PlacesProvider {
     } catch { return []; }
   }
 
+  private async queryArcgis(q: string): Promise<Array<{ label: string; lat: number; lng: number }>> {
+    try {
+      const res = await fetch(`https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?SingleLine=${encodeURIComponent(q)}&countryCode=IDN&maxLocations=6&f=json`, {
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!res.ok) return [];
+      const j = (await res.json()) as { candidates?: Array<{ address?: string; location?: { x?: number; y?: number } }> };
+      return (j.candidates ?? [])
+        .filter((c) => c.address && c.location?.x !== undefined && c.location?.y !== undefined)
+        .map((c) => ({ label: c.address!, lat: c.location!.y!, lng: c.location!.x! }));
+    } catch { return []; }
+  }
+
   async search(q: string) {
     const k = q.trim().toLowerCase();
     const hit = this.qs.get(k);
@@ -95,7 +109,7 @@ export class FreePlaces implements PlacesProvider {
       const firstHit = (p: Promise<Array<{ label: string; lat: number; lng: number }>>) =>
         p.then((r) => (r.length ? r : Promise.reject(new Error('empty'))));
       try {
-        const hits = await Promise.any([firstHit(this.queryPhoton(term)), firstHit(this.queryNominatim(term))]);
+        const hits = await Promise.any([firstHit(this.queryPhoton(term)), firstHit(this.queryNominatim(term)), firstHit(this.queryArcgis(term))]);
         this.qs.set(k, hits);
         return hits;
       } catch { /* try next term */ }
@@ -139,29 +153,39 @@ export class FreePlaces implements PlacesProvider {
         }
       } catch { rawPois = []; }
 
-      // Fallback/supplement via Nominatim structured viewbox (~150 m) — catches SPBU & polygon schools that Photon skips
+      // Fallback/supplement via single OSM 0.6 map.json bbox (~130 m) — catches minimarket, coffee shop, bus stop, etc. without Nominatim rate-limits
       if (rawPois.length < 2) {
-        const d = 0.0015;
-        const vb = `${(p.lng - d).toFixed(5)},${(p.lat + d).toFixed(5)},${(p.lng + d).toFixed(5)},${(p.lat - d).toFixed(5)}`;
-        const tags = ['[amenity=fuel]', '[amenity=school]', '[shop=convenience]', '[amenity=place_of_worship]'];
-        const seen = new Set(rawPois.map((x) => x.name));
-        const resList = await Promise.all(
-          tags.map((t) =>
-            fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&q=${encodeURIComponent(t)}&viewbox=${vb}&bounded=1&limit=2`, {
-              headers: { 'user-agent': UA }, signal: AbortSignal.timeout(2500),
-            }).then((r) => (r.ok ? (r.json() as Promise<Array<{ name?: string; type?: string; lat: string; lon: string }>>) : [])).catch(() => []),
-          ),
-        );
-        for (const arr of resList) {
-          for (const it of arr) {
-            const name = it.name?.trim() || (it.type === 'fuel' ? 'SPBU / Pom Bensin' : it.type === 'school' ? 'Sekolah' : undefined);
-            if (!name || seen.has(name)) continue;
-            seen.add(name);
-            rawPois.push({ name, lat: Number(it.lat), lng: Number(it.lon) });
+        try {
+          const d = 0.0012;
+          const url = `https://api.openstreetmap.org/api/0.6/map.json?bbox=${(p.lng - d).toFixed(5)},${(p.lat - d).toFixed(5)},${(p.lng + d).toFixed(5)},${(p.lat + d).toFixed(5)}`;
+          const r = await fetch(url, { headers: { 'user-agent': UA }, signal: AbortSignal.timeout(3500) });
+          if (r.ok) {
+            const j = (await r.json()) as {
+              elements?: Array<{ type: string; id: number; lat?: number; lon?: number; nodes?: number[]; tags?: Record<string, string> }>;
+            };
+            const nodeCoords = new Map<number, { lat: number; lng: number }>();
+            for (const el of j.elements ?? []) {
+              if (el.type === 'node' && el.lat !== undefined && el.lon !== undefined) nodeCoords.set(el.id, { lat: el.lat, lng: el.lon });
+            }
+            const seen = new Set(rawPois.map((x) => x.name));
+            for (const el of j.elements ?? []) {
+              const t = el.tags;
+              if (!t) continue;
+              const isPoi = !!(t.shop || t.amenity || t.tourism || t.highway === 'bus_stop');
+              if (!isPoi) continue;
+              const name = t.name?.trim() || (t.amenity === 'fuel' ? 'SPBU / Pom Bensin' : t.highway === 'bus_stop' ? 'Halte' : undefined);
+              if (!name || seen.has(name)) continue;
+              const pt = el.lat !== undefined && el.lon !== undefined
+                ? { lat: el.lat, lng: el.lon }
+                : (el.nodes?.length ? nodeCoords.get(el.nodes[0]) : undefined);
+              if (!pt) continue;
+              seen.add(name);
+              rawPois.push({ name, lat: pt.lat, lng: pt.lng });
+            }
+            rawPois.sort((a, b) => rankLm(a.name) - rankLm(b.name) || haversine(p, a) - haversine(p, b));
+            rawPois = rawPois.slice(0, 3);
           }
-        }
-        rawPois.sort((a, b) => rankLm(a.name) - rankLm(b.name) || haversine(p, a) - haversine(p, b));
-        rawPois = rawPois.slice(0, 3);
+        } catch { /* optional fallback */ }
       }
 
       if (rawPois.length) this.lm.set(key, JSON.stringify(rawPois));
@@ -198,13 +222,22 @@ export class FreePlaces implements PlacesProvider {
       const res = await fetch(`https://photon.komoot.io/reverse?lat=${p.lat}&lon=${p.lng}`, {
         headers: { 'user-agent': UA }, signal: AbortSignal.timeout(2500),
       });
+      if (res.ok) {
+        const j = (await res.json()) as {
+          features?: Array<{ properties?: { name?: string; street?: string; district?: string; city?: string } }>;
+        };
+        const pr = j.features?.[0]?.properties;
+        const lbl = pr ? [pr.name || pr.street, pr.district, pr.city].filter(Boolean).join(', ') : '';
+        if (lbl) return lbl;
+      }
+    } catch { /* fallback to ArcGIS */ }
+    try {
+      const res = await fetch(`https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/reverseGeocode?location=${p.lng},${p.lat}&f=json`, {
+        signal: AbortSignal.timeout(2500),
+      });
       if (!res.ok) return undefined;
-      const j = (await res.json()) as {
-        features?: Array<{ properties?: { name?: string; street?: string; district?: string; city?: string } }>;
-      };
-      const pr = j.features?.[0]?.properties;
-      if (!pr) return undefined;
-      return [pr.name || pr.street, pr.district, pr.city].filter(Boolean).join(', ') || undefined;
+      const j = (await res.json()) as { address?: { Match_addr?: string; LongLabel?: string } };
+      return j.address?.Match_addr || j.address?.LongLabel || undefined;
     } catch { return undefined; }
   }
 }

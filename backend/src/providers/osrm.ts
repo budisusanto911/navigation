@@ -111,18 +111,19 @@ const VALHALLA_URL = 'https://valhalla1.openstreetmap.de/route';
 export class OsrmRouting implements RoutingProvider {
   readonly name = 'osm';
 
-  private async fetchOsrm(req: RouteRequest): Promise<RawRoute[]> {
+  private async fetchOsrm(req: RouteRequest, servers = OSRM_SERVERS, idPrefix = 'o', durScale?: number): Promise<RawRoute[]> {
     const { origin: o, destination: d, via } = req;
     const pts = via ? [o, via, d] : [o, d];
     const coords = pts.map((p) => `${p.lng},${p.lat}`).join(';');
     const path = `${coords}?alternatives=${req.alternatives && !via ? 'true' : 'false'}&steps=true&geometries=geojson&overview=full`;
-    for (const base of OSRM_SERVERS) {
+    for (const base of servers) {
       try {
         const res = await fetch(`${base}/${path}`, { signal: AbortSignal.timeout(5500) });
         if (!res.ok) continue;
         const data = (await res.json()) as { code?: string; routes?: OsrmRoute[] };
         if (data.code !== 'Ok' || !data.routes?.length) continue;
-        const out: RawRoute[] = data.routes.slice(0, 2).map((r, idx) => {
+        const scale = durScale ?? (req.vehicle === 'MOTOR' ? 0.9 : 1);
+        const out: RawRoute[] = data.routes.slice(0, 3).map((r, idx) => {
           const poly: LatLng[] = (r.geometry?.coordinates ?? []).map(([lng, lat]) => ({ lat, lng }));
           const steps: RawStep[] = [];
           for (const leg of r.legs ?? []) {
@@ -135,9 +136,9 @@ export class OsrmRouting implements RoutingProvider {
               steps.push({ maneuver, instruction: roadName || maneuver, roadName, distanceM: Math.round(s.distance || 0), start: { lat: loc[1], lng: loc[0] } });
             }
           }
-          const dur = req.vehicle === 'MOTOR' ? Math.round(r.duration * 0.9) : Math.round(r.duration);
+          const dur = Math.round(r.duration * scale);
           const dist = r.distance || (poly.length >= 2 ? haversine(poly[0], poly[poly.length - 1]) : 0);
-          return { id: `o${idx + 1}`, durationSec: dur, distanceM: dist, poly, steps };
+          return { id: `${idPrefix}${idx + 1}`, durationSec: dur, distanceM: dist, poly, steps };
         }).filter((r) => r.poly.length >= 2);
         if (out.length) return out;
       } catch { /* next server */ }
@@ -145,11 +146,11 @@ export class OsrmRouting implements RoutingProvider {
     return [];
   }
 
-  private async fetchValhalla(req: RouteRequest, useTolls: boolean, costing: 'auto' | 'motorcycle' = 'auto', useHighways?: number, shortest = false): Promise<RawRoute[]> {
+  private async fetchValhalla(req: RouteRequest, useTolls: boolean, costing: 'auto' | 'motorcycle' = 'auto', useHighways?: number, shortest = false, useTrails = false): Promise<RawRoute[]> {
     try {
       const hw = useHighways ?? (useTolls ? 1.0 : 0.6);
       const opts = costing === 'motorcycle'
-        ? { motorcycle: { use_tolls: 0.0, use_highways: hw, ...(shortest ? { shortest: true } : {}) } }
+        ? { motorcycle: { use_tolls: 0.0, use_highways: hw, ...(useTrails ? { use_trails: 0.85, use_tracks: 0.85 } : {}), ...(shortest ? { shortest: true } : {}) } }
         : { auto: { use_tolls: useTolls ? 1.0 : 0.0, use_highways: hw, ...(shortest ? { shortest: true } : {}) } };
       const locs = (req.via ? [req.origin, req.via, req.destination] : [req.origin, req.destination])
         .map((p) => ({ lat: p.lat, lon: p.lng }));
@@ -190,11 +191,14 @@ export class OsrmRouting implements RoutingProvider {
     const calls: Promise<RawRoute[]>[] = [this.fetchOsrm(req)];
     if (req.alternatives) {
       if (req.vehicle === 'MOTOR') {
+        calls.push(this.fetchOsrm(req, ['https://routing.openstreetmap.de/routed-bike/route/v1/driving'], 'tk', 0.55));
         calls.push(this.fetchValhalla(req, false, 'motorcycle', 0.7));
-        calls.push(this.fetchValhalla(req, false, 'auto', 0.25, !req.via));
+        calls.push(this.fetchValhalla(req, false, 'motorcycle', 0.0, !req.via, true));
+        calls.push(this.fetchValhalla(req, false, 'auto', 0.1, !req.via));
       } else {
         calls.push(this.fetchValhalla(req, useTolls, 'auto'));
         if (useTolls) calls.push(this.fetchValhalla(req, false, 'auto', 0.3, !req.via));
+        calls.push(this.fetchValhalla(req, false, 'auto', 0.0, !req.via));
       }
     }
     const results = await Promise.all(calls);
@@ -205,12 +209,12 @@ export class OsrmRouting implements RoutingProvider {
       : combined;
 
     const pool = filtered.length ? filtered : combined;
-    // Deduplicate routes with nearly identical distance & duration
+    // Deduplicate only nearly identical routes so all distinct alternatives & jalur tikus appear
     const uniq: RawRoute[] = [];
     for (const r of pool) {
-      const dup = uniq.some((u) => Math.abs(u.distanceM - r.distanceM) < 350 && Math.abs(u.durationSec - r.durationSec) < 45);
+      const dup = uniq.some((u) => Math.abs(u.distanceM - r.distanceM) < 150 && Math.abs(u.durationSec - r.durationSec) < 20);
       if (!dup) uniq.push(r);
-      if (uniq.length >= 3) break;
+      if (uniq.length >= 6) break;
     }
 
     if (!uniq.length) throw new Error('routes_unavailable');
