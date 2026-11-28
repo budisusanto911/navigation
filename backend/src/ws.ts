@@ -30,7 +30,7 @@ export function attachSocket(sock: WebSocket, d: WsDeps): void {
     const s = d.sessions.create(p);
     let raws;
     try {
-      raws = await d.routing.compute({ origin: p.origin, destination: p.destination, vehicle: p.vehicle, avoidTolls: p.avoidTolls, alternatives: true });
+      raws = await d.routing.compute({ origin: p.origin, destination: p.destination, via: p.via, vehicle: p.vehicle, avoidTolls: p.avoidTolls, alternatives: true });
     } catch {
       return err('routes_unavailable', 'Rute tidak tersedia. Coba lagi sebentar.');
     }

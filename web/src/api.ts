@@ -1,4 +1,4 @@
-import type { PlaceHit } from '@nav/shared';
+import type { AgentChatRequest, AgentChatResponse, PlaceHit } from '@nav/shared';
 import { store } from './store';
 
 export interface AppConfig { maps: 'google' | 'mock'; mapsJsKey: string; ai: string }
@@ -27,6 +27,17 @@ export async function resolveUrl(url: string): Promise<PlaceHit | null> {
   try {
     const r = await fetch('/api/places/resolve-url', { method: 'POST', headers: { 'content-type': 'application/json', ...headers() }, body: JSON.stringify({ url }) });
     return r.ok ? ((await r.json()) as PlaceHit) : null;
+  } catch { return null; }
+}
+
+export async function agentChat(req: AgentChatRequest): Promise<AgentChatResponse | null> {
+  try {
+    const r = await fetch('/api/agent/chat', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...headers() },
+      body: JSON.stringify(req),
+    });
+    return r.ok ? ((await r.json()) as AgentChatResponse) : null;
   } catch { return null; }
 }
 

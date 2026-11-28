@@ -17,10 +17,13 @@ const rankLm = (name: string) => LM_RANK.find(([re]) => re.test(name))?.[1] ?? 9
 
 export function normalizeIdQuery(q: string): string {
   return q
+    .replace(/\b(w|gw|gue|aku|sy|saya|bisa|gak|ga|ya|dong|aja|coba|tolong|cariin|anterin|tunjukin|mau|pengen|pingin|pergi|dari|ke|menuju|perumahan|komplek|area)\b/gi, ' ')
+    .replace(/[?!]/g, ' ')
     .replace(/\bpsar\b/gi, 'pasar')
     .replace(/\bkvl(ing)?\b/gi, 'kavling')
     .replace(/\bjln?\b\.?/gi, 'jalan')
     .replace(/\bgg\b\.?/gi, 'gang')
+    .replace(/\s+/g, ' ')
     .trim();
 }
 
@@ -54,7 +57,7 @@ export class FreePlaces implements PlacesProvider {
   private async queryPhoton(q: string): Promise<Array<{ label: string; lat: number; lng: number }>> {
     try {
       const res = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=6&lat=-6.25&lon=106.8`, {
-        headers: { 'user-agent': UA }, signal: AbortSignal.timeout(3500),
+        headers: { 'user-agent': UA }, signal: AbortSignal.timeout(12000),
       });
       if (!res.ok) return [];
       const j = (await res.json()) as {
@@ -72,8 +75,8 @@ export class FreePlaces implements PlacesProvider {
 
   private async queryNominatim(q: string): Promise<Array<{ label: string; lat: number; lng: number }>> {
     try {
-      const res = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&countrycodes=id&q=${encodeURIComponent(q)}`, {
-        headers: { 'user-agent': UA }, signal: AbortSignal.timeout(3500),
+      const res = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&countrycodes=id&viewbox=105.0,-8.8,114.6,-5.8&q=${encodeURIComponent(q)}`, {
+        headers: { 'user-agent': UA }, signal: AbortSignal.timeout(12000),
       });
       const j = res.ok ? ((await res.json()) as Array<{ display_name: string; lat: string; lon: string }>) : [];
       return j.map((x) => ({ label: x.display_name, lat: Number(x.lat), lng: Number(x.lon) }));
@@ -86,12 +89,20 @@ export class FreePlaces implements PlacesProvider {
     if (hit) return hit;
 
     const norm = normalizeIdQuery(q);
-    const queries = norm.toLowerCase() !== k ? [q, norm] : [q];
+    const cleaned = norm.replace(/[?!]+/g, '').replace(/\b(bisa|dong|ya|gak|ga|tolong|dari|ke)\b/gi, ' ').replace(/\s+/g, ' ').trim();
+    const queries = [...new Set([cleaned, norm, q].filter((s) => s.length >= 2))];
     for (const term of queries) {
-      const pHits = await this.queryPhoton(term);
-      if (pHits.length) { this.qs.set(k, pHits); return pHits; }
-      const nHits = await this.queryNominatim(term);
-      if (nHits.length) { this.qs.set(k, nHits); return nHits; }
+      const firstHit = (p: Promise<Array<{ label: string; lat: number; lng: number }>>) =>
+        p.then((r) => (r.length ? r : Promise.reject(new Error('empty'))));
+      try {
+        const hits = await Promise.any([firstHit(this.queryPhoton(term)), firstHit(this.queryNominatim(term))]);
+        this.qs.set(k, hits);
+        return hits;
+      } catch { /* try next term */ }
+    }
+    if (cleaned.length >= 6 && !cleaned.includes(' ')) {
+      const prefixHits = await this.queryPhoton(cleaned.slice(0, 5));
+      if (prefixHits.length) { this.qs.set(k, prefixHits); return prefixHits; }
     }
     return this.builtin.search(q);
   }

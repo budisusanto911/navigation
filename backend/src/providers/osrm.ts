@@ -112,8 +112,10 @@ export class OsrmRouting implements RoutingProvider {
   readonly name = 'osm';
 
   private async fetchOsrm(req: RouteRequest): Promise<RawRoute[]> {
-    const { origin: o, destination: d } = req;
-    const path = `${o.lng},${o.lat};${d.lng},${d.lat}?alternatives=${req.alternatives ? 'true' : 'false'}&steps=true&geometries=geojson&overview=full`;
+    const { origin: o, destination: d, via } = req;
+    const pts = via ? [o, via, d] : [o, d];
+    const coords = pts.map((p) => `${p.lng},${p.lat}`).join(';');
+    const path = `${coords}?alternatives=${req.alternatives && !via ? 'true' : 'false'}&steps=true&geometries=geojson&overview=full`;
     for (const base of OSRM_SERVERS) {
       try {
         const res = await fetch(`${base}/${path}`, { signal: AbortSignal.timeout(5500) });
@@ -143,16 +145,22 @@ export class OsrmRouting implements RoutingProvider {
     return [];
   }
 
-  private async fetchValhalla(req: RouteRequest, useTolls: boolean): Promise<RawRoute[]> {
+  private async fetchValhalla(req: RouteRequest, useTolls: boolean, costing: 'auto' | 'motorcycle' = 'auto', useHighways?: number, shortest = false): Promise<RawRoute[]> {
     try {
+      const hw = useHighways ?? (useTolls ? 1.0 : 0.6);
+      const opts = costing === 'motorcycle'
+        ? { motorcycle: { use_tolls: 0.0, use_highways: hw, ...(shortest ? { shortest: true } : {}) } }
+        : { auto: { use_tolls: useTolls ? 1.0 : 0.0, use_highways: hw, ...(shortest ? { shortest: true } : {}) } };
+      const locs = (req.via ? [req.origin, req.via, req.destination] : [req.origin, req.destination])
+        .map((p) => ({ lat: p.lat, lon: p.lng }));
       const res = await fetch(VALHALLA_URL, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
-          locations: [{ lat: req.origin.lat, lon: req.origin.lng }, { lat: req.destination.lat, lon: req.destination.lng }],
-          costing: 'auto',
-          alternates: req.alternatives ? 1 : 0,
-          costing_options: { auto: { use_tolls: useTolls ? 1.0 : 0.0, use_highways: useTolls ? 1.0 : 0.6 } },
+          locations: locs,
+          costing,
+          alternates: req.alternatives && !req.via ? 2 : 0,
+          costing_options: opts,
         }),
         signal: AbortSignal.timeout(6500),
       });
@@ -171,19 +179,26 @@ export class OsrmRouting implements RoutingProvider {
         });
         const dur = Math.round(t.summary?.time ?? 0);
         const dist = Math.round((t.summary?.length ?? 0) * 1000);
-        return { id: `${useTolls ? 'tol' : 'v'}${idx + 1}`, durationSec: dur, distanceM: dist, poly, steps };
+        const tag = shortest ? 'sh' : costing === 'motorcycle' ? 'm' : useTolls ? 'tol' : (useHighways !== undefined && useHighways < 0.5 ? 'alt' : 'v');
+        return { id: `${tag}${idx + 1}`, durationSec: dur, distanceM: dist, poly, steps };
       }).filter((r): r is RawRoute => r !== null);
     } catch { return []; }
   }
 
   async compute(req: RouteRequest): Promise<RawRoute[]> {
     const useTolls = req.vehicle === 'CAR' && !req.avoidTolls;
-    const [osrmRes, valRes] = await Promise.all([
-      this.fetchOsrm(req),
-      req.alternatives ? this.fetchValhalla(req, useTolls) : Promise.resolve([]),
-    ]);
-
-    const combined = [...valRes, ...osrmRes];
+    const calls: Promise<RawRoute[]>[] = [this.fetchOsrm(req)];
+    if (req.alternatives) {
+      if (req.vehicle === 'MOTOR') {
+        calls.push(this.fetchValhalla(req, false, 'motorcycle', 0.7));
+        calls.push(this.fetchValhalla(req, false, 'auto', 0.25, !req.via));
+      } else {
+        calls.push(this.fetchValhalla(req, useTolls, 'auto'));
+        if (useTolls) calls.push(this.fetchValhalla(req, false, 'auto', 0.3, !req.via));
+      }
+    }
+    const results = await Promise.all(calls);
+    const combined = results.flat();
     // For MOTOR, never keep a route that enters a toll road ("Jalan Tol ...")
     const filtered = req.vehicle === 'MOTOR'
       ? combined.filter((r) => !r.steps.some((s) => /\b(jalan tol|tol )\b/i.test(`${s.roadName} ${s.instruction}`)))

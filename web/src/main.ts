@@ -2,8 +2,8 @@ import './styles.css';
 import {
   NavEngine, WRONG_TURN_OFFLINE, alertFromEvent, arrivedText, bearing, clarifyText, confirmedText, decodePolyline, maneuverPhrase, roundDist,
 } from '@nav/shared';
-import type { GpsFix, LaneType, LatLng, NavigationBundle, Pref, RouteOption, ServerMsg, TurnAlert, Vehicle } from '@nav/shared';
-import { getConfig, getTurnInfo, resolveUrl, reverseGeocode, searchPlaces } from './api';
+import type { AgentTurn, GpsFix, LaneType, LatLng, NavigationBundle, PlaceHit, PlaceRecommendation, Pref, RouteOption, ServerMsg, TurnAlert, Vehicle } from '@nav/shared';
+import { agentChat, getConfig, getTurnInfo, resolveUrl, reverseGeocode, searchPlaces } from './api';
 import { createMap } from './map';
 import type { MapAdapter } from './map';
 import { WsClient } from './net';
@@ -41,6 +41,24 @@ let lastGpsSent = 0;
 let wakeLock: WakeLockSentinel | null = null;
 let lastTel = '';
 let shownStepIdx = -1;
+const agentHistory: AgentTurn[] = [];
+
+function updateTripPill() {
+  const o = ($('inOrigin') as HTMLInputElement | null)?.value.trim() || 'Lokasi saya';
+  const d = destName ? destName.split(',')[0] : 'Belum ada tujuan';
+  const p = pref === 'FASTEST' ? 'Tercepat' : pref === 'MAIN_ROADS' ? 'Jalan Besar' : 'Anti-Nyasar';
+  $('tripPill').textContent = `${o.split(',')[0]} → ${d} · ${vehicle === 'MOTOR' ? '🏍 Motor' : '🚗 Mobil'} · ${p}`;
+}
+
+function appendMsg(role: 'user' | 'ai', text: string, cls = ''): HTMLDivElement {
+  const log = $('agentLog');
+  const div = document.createElement('div');
+  div.className = `msg ${role}${cls ? ' ' + cls : ''}`;
+  div.textContent = text;
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+  return div;
+}
 
 function setPhase(p: typeof phase) {
   phase = p;
@@ -309,6 +327,8 @@ ws.onMessage = (m: ServerMsg) => {
       })), selectedId);
       const pts = decodePolyline(routes[0].polyline);
       map.fit(pts);
+      const best = routes.find((r) => r.id === selectedId) ?? routes[0];
+      appendMsg('ai', `Ketemu ${routes.length} rute! Rekomendasi: ${best.badge} (${best.durationMin} mnt, ${best.distanceKm} km, skor ${best.antiNyasarScore}).`);
       setPhase('routes');
       updatePerf();
       break;
@@ -351,6 +371,7 @@ ws.onMessage = (m: ServerMsg) => {
       btn.disabled = false; btn.textContent = 'Cari Rute';
       $('hudBanner').hidden = false;
       $('hudBanner').textContent = m.payload.message;
+      if (phase !== 'nav') appendMsg('ai', `⚠ ${m.payload.message}`);
       break;
     }
   }
@@ -468,12 +489,433 @@ async function init() {
       vehicle = b.getAttribute('data-v') as Vehicle;
       store.savePrefs({ vehicle });
       $('vehicle').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
+      updateTripPill();
     });
   });
 
   const prefEl = $('pref') as HTMLSelectElement;
   prefEl.value = pref;
-  prefEl.onchange = () => { pref = prefEl.value as Pref; store.savePrefs({ pref }); };
+  prefEl.onchange = () => { pref = prefEl.value as Pref; store.savePrefs({ pref }); updateTripPill(); };
+
+  function syncControls() {
+    $('vehicle').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x.getAttribute('data-v') === vehicle));
+    prefEl.value = pref;
+    updateTripPill();
+  }
+
+  function renderAgentChips(chips: string[]) {
+    const box = $('agentChips');
+    box.innerHTML = '';
+    chips.forEach((c) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = c;
+      b.onclick = () => {
+        if (c.toLowerCase().includes('lokasi saya')) { $('btnLoc').click(); return; }
+        if (c.includes('Mode Manual')) { if ($('manualBox').hidden) $('btnManual').click(); return; }
+        const m = c.match(/^🔍 Cari "(.+)"$/);
+        void handleAgentSend(m ? m[1] : c);
+      };
+      box.appendChild(b);
+    });
+  }
+
+  const cleanIdQuery = (q: string) =>
+    q.replace(/[?!.,]/g, ' ')
+      .replace(/\b(w|gw|gue|aku|sy|saya|mau|pengen|pingin|bisa|gak|ga|ya|dong|aja|coba|tolong|cariin|anterin|tunjukin|dari|ke|menuju|perumahan|kota|arah|naik|pake|motor|mobil)\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  async function findSuggestions(query: string): Promise<PlaceHit[]> {
+    const clean = cleanIdQuery(query);
+    const tries = [...new Set([clean, query, ...clean.split(' ').filter((w) => w.length >= 4)].filter((s) => s.length >= 2))];
+    const all: PlaceHit[] = [];
+    const seen = new Set<string>();
+    for (const t of tries.slice(0, 3)) {
+      for (const h of await searchPlaces(t)) {
+        if (!seen.has(h.label)) { seen.add(h.label); all.push(h); }
+      }
+      if (all.length >= 4) break;
+    }
+    if (!all.length) {
+      for (const f of store.favs()) all.push({ label: f.label, lat: f.lat, lng: f.lng });
+      for (const h of store.hist()) if (!all.some((x) => x.label === h.label)) all.push(h);
+    }
+    return all.slice(0, 5);
+  }
+
+  function planTo(label: string, pos: LatLng) {
+    dest = pos; destName = label; inDest.value = label; destPicked = true;
+    store.addHist({ label, lat: pos.lat, lng: pos.lng });
+    setTab('chat');
+    syncControls();
+    appendMsg('user', `Ke: ${label}`);
+    appendMsg('ai', `Siap! Cariin rute ke ${label}...`);
+    if (!ws.send({ type: 'session:plan', payload: { origin, destination: dest, destinationName: destName, vehicle, pref } })) {
+      appendMsg('ai', '⚠ Koneksi ke server terputus. Tunggu sebentar lalu coba lagi ya.');
+    }
+  }
+
+  function appendRecommendations(recs: PlaceRecommendation[]) {
+    const log = $('agentLog');
+    const wrap = document.createElement('div');
+    wrap.className = 'rec-list';
+    recs.forEach((rec) => {
+      const card = document.createElement('div');
+      card.className = 'rec-card';
+      const body = document.createElement('div');
+      body.className = 'rec-body';
+      const head = document.createElement('div');
+      head.className = 'rec-head';
+      const titleWrap = document.createElement('div');
+      const title = document.createElement('b');
+      title.textContent = rec.label;
+      titleWrap.appendChild(title);
+      if (rec.category) {
+        const cat = document.createElement('div');
+        cat.className = 'rec-cat';
+        cat.textContent = rec.category;
+        titleWrap.appendChild(cat);
+      }
+      const acts = document.createElement('div');
+      acts.className = 'rec-actions';
+      const go = document.createElement('button');
+      go.type = 'button'; go.className = 'rec-act'; go.title = 'Rute ke sini'; go.textContent = '↱';
+      go.onclick = () => planTo(rec.label, { lat: rec.lat, lng: rec.lng });
+      const save = document.createElement('button');
+      save.type = 'button'; save.className = 'rec-act'; save.title = 'Simpan favorit'; save.textContent = '🔖';
+      save.onclick = () => {
+        store.addFav({ name: rec.label, lat: rec.lat, lng: rec.lng, label: rec.address || rec.label });
+        renderFavs();
+        save.textContent = '✓';
+      };
+      acts.append(go, save);
+      head.append(titleWrap, acts);
+      body.appendChild(head);
+      if (rec.photoUrl) {
+        const img = document.createElement('img');
+        img.className = 'rec-img'; img.src = rec.photoUrl; img.alt = rec.label; img.loading = 'lazy';
+        body.appendChild(img);
+      }
+      if (rec.note) {
+        const note = document.createElement('div');
+        note.className = 'rec-note'; note.textContent = rec.note;
+        body.appendChild(note);
+      }
+      if (rec.address) {
+        const addr = document.createElement('div');
+        addr.className = 'rec-addr'; addr.textContent = rec.address;
+        body.appendChild(addr);
+      }
+      card.appendChild(body);
+      wrap.appendChild(card);
+    });
+    log.appendChild(wrap);
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function setTab(tab: 'chat' | 'saved' | 'recents' | 'manual') {
+    $('tabChat').classList.toggle('on', tab === 'chat');
+    $('tabSaved').classList.toggle('on', tab === 'saved');
+    $('tabRecents').classList.toggle('on', tab === 'recents');
+    $('btnManual').classList.toggle('on', tab === 'manual');
+    const isList = tab === 'saved' || tab === 'recents';
+    $('savedBox').hidden = !isList;
+    $('manualBox').hidden = tab !== 'manual';
+    $('agentLog').hidden = tab !== 'chat';
+    $('agentChips').hidden = tab !== 'chat';
+    $('agentForm').hidden = tab !== 'chat';
+    if (isList) {
+      const box = $('savedBox');
+      box.innerHTML = '';
+      const items = tab === 'saved'
+        ? store.favs().map((f) => ({ title: f.name, sub: f.label, lat: f.lat, lng: f.lng }))
+        : store.hist().map((h) => ({ title: h.label.split(',')[0], sub: h.label, lat: h.lat, lng: h.lng }));
+      if (!items.length) {
+        box.innerHTML = `<div class="msg ai">${tab === 'saved' ? 'Belum ada tempat tersimpan. Klik 🔖 di kartu tempat untuk menyimpan.' : 'Belum ada riwayat pencarian.'}</div>`;
+        return;
+      }
+      items.forEach((it) => {
+        const row = document.createElement('div');
+        row.className = 'saved-item';
+        const txt = document.createElement('div');
+        txt.innerHTML = `<b>${it.title}</b><small>${it.sub}</small>`;
+        const go = document.createElement('button');
+        go.type = 'button'; go.className = 'rec-act'; go.textContent = '↱'; go.title = 'Rute ke sini';
+        go.onclick = () => planTo(it.title, { lat: it.lat, lng: it.lng });
+        row.append(txt, go);
+        box.appendChild(row);
+      });
+    }
+  }
+
+  function appendPlaceSuggestions(hits: PlaceHit[], target: 'origin' | 'dest', autoPlan: boolean) {
+    const box = $('agentChips');
+    box.innerHTML = '';
+    hits.forEach((h) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'place-pick';
+      b.textContent = `📍 ${h.label}`;
+      b.style.borderColor = 'var(--pri)';
+      b.onclick = () => {
+        if (target === 'origin') {
+          origin = { lat: h.lat, lng: h.lng }; inOrigin.value = h.label; originPicked = true;
+          map.setUser(origin, 0, true, 14);
+          appendMsg('user', `Dari: ${h.label}`);
+        } else {
+          dest = { lat: h.lat, lng: h.lng }; destName = h.label; inDest.value = h.label; destPicked = true;
+          store.addHist({ label: destName, lat: dest.lat, lng: dest.lng });
+          appendMsg('user', `Ke: ${h.label}`);
+        }
+        box.innerHTML = '';
+        syncControls();
+        if (autoPlan && dest) {
+          appendMsg('ai', `Siap! Cariin rute ke ${destName}...`);
+          if (!ws.send({ type: 'session:plan', payload: { origin, destination: dest, destinationName: destName, vehicle, pref } })) {
+            appendMsg('ai', '⚠ Koneksi ke server terputus. Tunggu sebentar lalu coba lagi ya.');
+          }
+        }
+      };
+      box.appendChild(b);
+    });
+  }
+
+  async function handleAgentSend(text: string) {
+    const msg = text.trim();
+    if (!msg) return;
+    appendMsg('user', msg);
+    agentHistory.push({ role: 'user', text: msg });
+    const typing = appendMsg('ai', 'Sedang mikir...', 'typing');
+    const res = await agentChat({
+      message: msg,
+      context: {
+        originLabel: inOrigin.value.trim() || 'Lokasi saya',
+        destLabel: destName || undefined,
+        vehicle,
+        pref,
+        phase,
+        routes: routes.map((r) => ({
+          id: r.id, badge: r.badge, durationMin: r.durationMin, distanceKm: r.distanceKm,
+          antiNyasarScore: r.antiNyasarScore, mainRoads: r.mainRoads.slice(0, 3),
+        })),
+        selectedRouteId: selectedId || undefined,
+      },
+      history: agentHistory.slice(-4),
+    });
+    typing.remove();
+
+    if (!res) {
+      appendMsg('ai', 'Koneksi ke agen lagi gangguan, coba ketik ulang atau pakai mode ⚙ Manual ya.');
+      return;
+    }
+
+    if (res.vehicle) { vehicle = res.vehicle; store.savePrefs({ vehicle }); }
+    if (res.pref) { pref = res.pref; store.savePrefs({ pref }); }
+
+    if (res.originQuery) {
+      const hit = await resolveTyped(res.originQuery);
+      if (hit) {
+        origin = { lat: hit.lat, lng: hit.lng };
+        inOrigin.value = hit.label;
+        originPicked = true;
+        map.setUser(origin, 0, true, 14);
+      } else {
+        const sugs = await findSuggestions(res.originQuery);
+        if (sugs.length) {
+          appendMsg('ai', `Lokasi asal "${res.originQuery}" belum ketemu persis. Pilih salah satu di bawah ya:`);
+          appendPlaceSuggestions(sugs, 'origin', false);
+        }
+      }
+    }
+    if (res.destQuery) {
+      const hit = await resolveTyped(res.destQuery);
+      if (hit) {
+        dest = { lat: hit.lat, lng: hit.lng };
+        destName = hit.label;
+        inDest.value = hit.label;
+        destPicked = true;
+        store.addHist({ label: destName, lat: dest.lat, lng: dest.lng });
+      } else {
+        const sugs = await findSuggestions(res.destQuery);
+        if (sugs.length) {
+          appendMsg('ai', `Alamat "${res.destQuery}" belum ketemu persis. Maksud kamu salah satu dari ini? Klik untuk langsung pilih:`);
+          appendPlaceSuggestions(sugs, 'dest', true);
+          syncControls();
+          return;
+        }
+        appendMsg('ai', `Hmm, "${res.destQuery}" belum ketemu di peta. Coba tambah nama kota, klik Mode Manual, atau tempel link Google Maps ya.`);
+        const kw = cleanIdQuery(res.destQuery).split(' ').filter((w) => w.length >= 3).pop();
+        const chips = [...(kw && kw.toLowerCase() !== res.destQuery.toLowerCase() ? [`🔍 Cari "${kw}"`] : []), '⚙ Mode Manual', '📍 Pakai lokasi saya'];
+        renderAgentChips(chips);
+        syncControls();
+        return;
+      }
+    }
+
+    let via: LatLng | undefined;
+    let viaName: string | undefined;
+    if (res.viaQuery) {
+      const hit = await resolveTyped(res.viaQuery);
+      if (hit) { via = { lat: hit.lat, lng: hit.lng }; viaName = hit.label.split(',')[0]; }
+    }
+
+    syncControls();
+    appendMsg('ai', res.reply);
+    if (res.recommendations?.length) appendRecommendations(res.recommendations);
+    agentHistory.push({ role: 'assistant', text: res.reply });
+    if (agentHistory.length > 6) agentHistory.splice(0, agentHistory.length - 6);
+    if (res.quickReplies?.length && !$('agentChips').querySelector('.place-pick')) renderAgentChips(res.quickReplies);
+
+    if (res.intent === 'SELECT_ROUTE' && res.selectRouteId && routes.some((r) => r.id === res.selectRouteId)) {
+      selectedId = res.selectRouteId;
+      renderRoutes();
+      map.drawRoutes(routes.map((x) => ({
+        id: x.id, pts: decodePolyline(x.polyline), label: `${x.badge} · ${x.durationMin}m`,
+      })), selectedId);
+    }
+    if (res.intent === 'START_NAV' && phase === 'routes') {
+      $('btnStart').click();
+      return;
+    }
+    if ((res.shouldPlan || ((res.vehicle || res.pref || via) && res.intent === 'UPDATE_PREF')) && dest) {
+      if (!ws.send({ type: 'session:plan', payload: { origin, destination: dest, destinationName: destName, via, viaName, vehicle, pref } })) {
+        appendMsg('ai', '⚠ Koneksi ke server terputus. Tunggu sebentar lalu coba lagi ya.');
+      }
+    }
+  }
+
+  $('tabChat').onclick = () => setTab('chat');
+  $('tabSaved').onclick = () => setTab('saved');
+  $('tabRecents').onclick = () => setTab('recents');
+  $('btnManual').onclick = () => setTab($('manualBox').hidden ? 'manual' : 'chat');
+  $('btnNewChat').onclick = () => {
+    $('agentLog').innerHTML = '';
+    agentHistory.length = 0;
+    setTab('chat');
+    appendMsg('ai', 'Halo! Aku Ask Maps co-pilot. Mau ke mana atau cari rekomendasi tempat di mana?');
+    renderAgentChips(['🏍 Ke Kemang naik motor', '🚗 Ke Monas naik mobil', '📍 Pakai lokasi saya']);
+  };
+
+  const agentInp = $('agentInput') as HTMLInputElement;
+  const agentSug = $('agentSuggest');
+  let acTimer: ReturnType<typeof setTimeout> | undefined;
+  let acCtl: AbortController | undefined;
+
+  function hideAgentSuggest() { agentSug.hidden = true; agentSug.innerHTML = ''; }
+
+  function showAgentSuggest(hits: PlaceHit[]) {
+    if (!hits.length) { hideAgentSuggest(); return; }
+    agentSug.innerHTML = '';
+    hits.forEach((h) => {
+      const li = document.createElement('li');
+      const [main, ...rest] = h.label.split(',');
+      const pin = document.createElement('span');
+      pin.textContent = '📍';
+      const txt = document.createElement('span');
+      const b = document.createElement('b');
+      b.textContent = main.trim();
+      txt.appendChild(b);
+      if (rest.length) {
+        const sub = document.createElement('span');
+        sub.className = 'ac-sub';
+        sub.textContent = rest.join(',').trim();
+        txt.appendChild(sub);
+      }
+      li.append(pin, txt);
+      li.onclick = () => {
+        dest = { lat: h.lat, lng: h.lng }; destName = h.label; inDest.value = h.label; destPicked = true;
+        store.addHist({ label: destName, lat: dest.lat, lng: dest.lng });
+        agentInp.value = '';
+        hideAgentSuggest();
+        syncControls();
+        appendMsg('user', `Ke: ${h.label}`);
+        appendMsg('ai', `Siap! Cariin rute ke ${destName}...`);
+        ws.send({ type: 'session:plan', payload: { origin, destination: dest, destinationName: destName, vehicle, pref } });
+      };
+      agentSug.appendChild(li);
+    });
+    agentSug.hidden = false;
+  }
+
+  function localPlaceHits(q: string): PlaceHit[] {
+    const low = q.toLowerCase();
+    const seen = new Set<string>();
+    const out: PlaceHit[] = [];
+    for (const it of [...store.favs().map((f) => ({ label: f.label || f.name, lat: f.lat, lng: f.lng })), ...store.hist()]) {
+      if (seen.has(it.label)) continue;
+      if (!low || it.label.toLowerCase().includes(low)) { seen.add(it.label); out.push(it); }
+      if (out.length >= 4) break;
+    }
+    return out;
+  }
+
+  function triggerAgentAutocomplete() {
+    clearTimeout(acTimer);
+    acCtl?.abort();
+    if (phase !== 'plan') { hideAgentSuggest(); return; }
+    const raw = agentInp.value.trim();
+    if (/https?:\/\/|^-?\d+\.\d+/.test(raw)) { hideAgentSuggest(); return; }
+    const q = cleanIdQuery(raw);
+    const local = localPlaceHits(q);
+    if (local.length) showAgentSuggest(local);
+    else if (q.length < 2) hideAgentSuggest();
+    if (q.length < 2) return;
+    if (!local.length) {
+      agentSug.innerHTML = `<li style="color:var(--mut);cursor:default">🔍 Mencari "${q}"...</li>`;
+      agentSug.hidden = false;
+    }
+    acTimer = setTimeout(async () => {
+      acCtl = new AbortController();
+      const hits = await searchPlaces(q, acCtl.signal);
+      if (agentInp.value.trim() !== raw) return;
+      const merged = [...local];
+      for (const h of hits) if (!merged.some((m) => m.label === h.label)) merged.push(h);
+      if (merged.length) showAgentSuggest(merged.slice(0, 5));
+      else {
+        agentSug.innerHTML = `<li style="color:var(--mut);cursor:default">Tidak ada hasil untuk "${q}" — cek ejaan atau tambah nama kota</li>`;
+        agentSug.hidden = false;
+      }
+    }, 200);
+  }
+
+  agentInp.onfocus = triggerAgentAutocomplete;
+  agentInp.oninput = triggerAgentAutocomplete;
+  agentInp.onkeydown = (e) => { if (e.key === 'Escape') hideAgentSuggest(); };
+
+  $('agentForm').onsubmit = (e) => {
+    e.preventDefault();
+    clearTimeout(acTimer);
+    acCtl?.abort();
+    hideAgentSuggest();
+    const v = agentInp.value;
+    agentInp.value = '';
+    void handleAgentSend(v);
+  };
+
+  const SR = (window as unknown as { SpeechRecognition?: new () => any; webkitSpeechRecognition?: new () => any }).SpeechRecognition
+    || (window as unknown as { webkitSpeechRecognition?: new () => any }).webkitSpeechRecognition;
+  if (SR) {
+    const mic = $('btnMic');
+    mic.hidden = false;
+    mic.onclick = () => {
+      const rec = new SR();
+      rec.lang = 'id-ID';
+      rec.interimResults = false;
+      mic.classList.add('rec');
+      rec.onresult = (ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => {
+        const txt = ev.results[0]?.[0]?.transcript;
+        if (txt) void handleAgentSend(txt);
+      };
+      rec.onend = () => mic.classList.remove('rec');
+      rec.onerror = () => mic.classList.remove('rec');
+      rec.start();
+    };
+  }
+
+  updateTripPill();
+  appendMsg('ai', 'Halo! Aku co-pilot navigasimu. Mau ke mana hari ini? Ketik aja tujuannya atau tempel link Google Maps.');
+  renderAgentChips(['🏍 Ke Kemang naik motor', '🚗 Ke Monas naik mobil', '📍 Pakai lokasi saya']);
 
   async function resolveTyped(text: string): Promise<{ label: string; lat: number; lng: number } | null> {
     if (/https?:\/\/|^-?\d+\.\d+\s*,\s*-?\d+\.\d+$/.test(text)) return resolveUrl(text);

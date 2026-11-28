@@ -53,19 +53,40 @@
   </aside>
 
   <main id="sheet">
+    <nav id="rail" aria-label="Menu">
+      <button id="tabChat" class="rail-btn on" type="button" title="Ask Maps"><span>✨</span><small>Ask Maps</small></button>
+      <button id="tabSaved" class="rail-btn" type="button" title="Tersimpan"><span>🔖</span><small>Saved</small></button>
+      <button id="tabRecents" class="rail-btn" type="button" title="Riwayat"><span>🕘</span><small>Recents</small></button>
+      <button id="btnManual" class="rail-btn" type="button" title="Mode form manual"><span>⚙</span><small>Manual</small></button>
+    </nav>
+    <div id="panel">
     <section id="sPlan">
-      <h1>AI Navigasi <small>anti-nyasar</small></h1>
-      <label>Dari
-        <div class="row"><input id="inOrigin" placeholder="Lokasi saya" autocomplete="off" /><button id="btnLoc" aria-label="Pakai lokasi saya">📍</button></div>
-      </label>
-      <label>Ke
-        <div class="row"><input id="inDest" placeholder="Cari tempat / tempel link Google Maps" autocomplete="off" /><button id="btnFav" aria-label="Simpan favorit">⭐</button></div>
-      </label>
-      <ul id="suggest"></ul>
-      <div id="favs"></div>
-      <div class="row seg" id="vehicle"><button data-v="MOTOR" class="on">🏍 Motor</button><button data-v="CAR">🚗 Mobil</button></div>
-      <select id="pref" aria-label="Preferensi"><option value="ANTI_NYASAR">Anti-Nyasar (disarankan)</option><option value="FASTEST">Tercepat</option><option value="MAIN_ROADS">Utamakan jalan besar</option></select>
-      <button id="btnFind" class="primary">Cari Rute</button>
+      <div class="agent-head">
+        <div><h1>Ask Maps <small>co-pilot</small></h1><div id="tripPill">📍 Lokasi saya · 🏍 Motor · Anti-Nyasar</div></div>
+        <button id="btnNewChat" class="icon-btn" type="button" title="Chat baru">📝</button>
+      </div>
+      <div id="savedBox" hidden></div>
+      <div id="agentLog" aria-live="polite"></div>
+      <div id="agentChips"></div>
+      <ul id="agentSuggest" hidden></ul>
+      <form id="agentForm" class="row agent-bar">
+        <input id="agentInput" placeholder="Mau ke mana? Tanya rute atau tempat..." autocomplete="off" />
+        <button id="btnMic" type="button" aria-label="Bicara ke agen" hidden>🎤</button>
+        <button id="btnSend" type="submit" class="on" aria-label="Kirim">➤</button>
+      </form>
+      <div id="manualBox" hidden>
+        <label>Dari
+          <div class="row"><input id="inOrigin" placeholder="Lokasi saya" autocomplete="off" /><button id="btnLoc" aria-label="Pakai lokasi saya">📍</button></div>
+        </label>
+        <label>Ke
+          <div class="row"><input id="inDest" placeholder="Cari tempat / tempel link Google Maps" autocomplete="off" /><button id="btnFav" aria-label="Simpan favorit">⭐</button></div>
+        </label>
+        <ul id="suggest"></ul>
+        <div id="favs"></div>
+        <div class="row seg" id="vehicle"><button data-v="MOTOR" class="on">🏍 Motor</button><button data-v="CAR">🚗 Mobil</button></div>
+        <select id="pref" aria-label="Preferensi"><option value="ANTI_NYASAR">Anti-Nyasar (disarankan)</option><option value="FASTEST">Tercepat</option><option value="MAIN_ROADS">Utamakan jalan besar</option></select>
+        <button id="btnFind" class="primary">Cari Rute</button>
+      </div>
     </section>
 
     <section id="sRoutes" hidden>
@@ -89,6 +110,7 @@
       <h2 id="arrTitle">Sudah sampai 🎉</h2>
       <button id="btnDone" class="primary">Selesai</button>
     </section>
+    </div>
   </main>
   <script type="module" src="/src/main.ts"></script>
 </body>

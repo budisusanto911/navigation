@@ -37,15 +37,17 @@ export class AiClient {
 
   async json<T>(c: JsonCall<T>): Promise<AiResult<T>> {
     const t0 = Date.now();
+    const eps = [this.cfg.primary, this.cfg.fallback].filter((x): x is AiEndpoint => !!x);
     const deadline = t0 + c.timeoutMs;
     let tokens = 0;
-    for (const ep of [this.cfg.primary, this.cfg.fallback]) {
-      if (!ep) continue;
+    for (let i = 0; i < eps.length; i++) {
       const remaining = deadline - Date.now();
       if (remaining < 150) break;
-      const r = await this.call(ep, c, remaining);
+      // Reserve at least ~1.5s for fallback when primary hangs, without starving fast primary calls.
+      const budget = i < eps.length - 1 && remaining > 3500 ? remaining - 1500 : remaining;
+      const r = await this.call(eps[i], c, budget);
       tokens += r.tokens;
-      if (r.data) return { data: r.data, ms: Date.now() - t0, tokens, provider: new URL(ep.baseUrl).host, source: 'ai' };
+      if (r.data) return { data: r.data, ms: Date.now() - t0, tokens, provider: new URL(eps[i].baseUrl).host, source: 'ai' };
     }
     return { data: null, ms: Date.now() - t0, tokens, provider: this.cfg.provider, source: 'fallback' };
   }

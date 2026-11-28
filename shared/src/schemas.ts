@@ -9,6 +9,8 @@ const plan = z.object({
   origin: latLng,
   destination: latLng,
   destinationName: z.string().max(200).optional(),
+  via: latLng.optional(),
+  viaName: z.string().max(120).optional(),
   vehicle: z.enum(['MOTOR', 'CAR']),
   avoidTolls: z.boolean().optional(),
   pref: z.enum(['ANTI_NYASAR', 'FASTEST', 'MAIN_ROADS']),
@@ -34,6 +36,30 @@ export const clientMsgSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('session:resume'), payload: z.object({ sessionId: id, activeRouteId: id, stepIndex: z.number().int().min(0) }) }),
   z.object({ type: z.literal('ping'), payload: z.object({}).optional() }),
 ]);
+
+export const agentChatReqSchema = z.object({
+  message: z.string().trim().min(1).max(300),
+  context: z.object({
+    originLabel: z.string().max(120).optional(),
+    destLabel: z.string().max(120).optional(),
+    vehicle: z.enum(['MOTOR', 'CAR']),
+    pref: z.enum(['ANTI_NYASAR', 'FASTEST', 'MAIN_ROADS']),
+    phase: z.enum(['plan', 'routes', 'nav', 'arrived']),
+    routes: z.array(z.object({
+      id: id,
+      badge: z.string().max(40),
+      durationMin: num,
+      distanceKm: num,
+      antiNyasarScore: num,
+      mainRoads: z.array(z.string().max(80)).max(5),
+    })).max(5).optional(),
+    selectedRouteId: id.optional(),
+  }),
+  history: z.array(z.object({
+    role: z.enum(['user', 'assistant']),
+    text: z.string().max(300),
+  })).max(6).optional(),
+});
 
 export function parseClientMsg(raw: string): ClientMsg | null {
   try {

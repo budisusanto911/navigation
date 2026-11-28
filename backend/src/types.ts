@@ -17,6 +17,7 @@ export interface RawRoute {
 export interface RouteRequest {
   origin: LatLng;
   destination: LatLng;
+  via?: LatLng;
   vehicle: Vehicle;
   avoidTolls?: boolean;
   alternatives: boolean;

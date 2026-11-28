@@ -79,6 +79,8 @@ export interface PlanPayload {
   origin: LatLng;
   destination: LatLng;
   destinationName?: string;
+  via?: LatLng;
+  viaName?: string;
   vehicle: Vehicle;
   avoidTolls?: boolean;
   pref: Pref;
@@ -107,3 +109,55 @@ export type ServerMsg =
   | { type: 'error'; payload: { code: string; message: string; recoverable: boolean } };
 
 export interface PlaceHit { label: string; lat: number; lng: number }
+
+export interface PlaceRecommendation {
+  label: string;
+  lat: number;
+  lng: number;
+  category?: string;
+  address?: string;
+  note?: string;
+  photoUrl?: string;
+}
+
+export type AgentIntent = 'SET_TRIP' | 'UPDATE_PREF' | 'SELECT_ROUTE' | 'START_NAV' | 'CLARIFY' | 'CHAT';
+
+export interface AgentTurn { role: 'user' | 'assistant'; text: string }
+
+export interface AgentRouteSummary {
+  id: string;
+  badge: string;
+  durationMin: number;
+  distanceKm: number;
+  antiNyasarScore: number;
+  mainRoads: string[];
+}
+
+export interface AgentChatRequest {
+  message: string;
+  context: {
+    originLabel?: string;
+    destLabel?: string;
+    vehicle: Vehicle;
+    pref: Pref;
+    phase: 'plan' | 'routes' | 'nav' | 'arrived';
+    routes?: AgentRouteSummary[];
+    selectedRouteId?: string;
+  };
+  history?: AgentTurn[];
+}
+
+export interface AgentChatResponse {
+  reply: string;
+  intent: AgentIntent;
+  originQuery?: string;
+  destQuery?: string;
+  viaQuery?: string;
+  vehicle?: Vehicle;
+  pref?: Pref;
+  selectRouteId?: string;
+  shouldPlan?: boolean;
+  quickReplies?: string[];
+  recommendations?: PlaceRecommendation[];
+  telemetry?: Telemetry;
+}

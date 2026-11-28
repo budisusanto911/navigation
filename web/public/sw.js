@@ -1,5 +1,5 @@
 // App-shell cache for instant launch on weak networks. Never touches /api or /ws.
-const V = 'nav-v1';
+const V = 'nav-v2';
 const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(V).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => {

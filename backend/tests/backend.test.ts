@@ -174,4 +174,30 @@ describe('e2e websocket (mock mode)', () => {
       await app.close();
     }
   }, 60_000);
+
+  it('POST /api/agent/chat extracts trip intent & validates payload', async () => {
+    const app = await buildApp(mockCfg(), mockOpts());
+    try {
+      const bad = await app.inject({ method: 'POST', url: '/api/agent/chat', payload: { message: '' } });
+      expect(bad.statusCode).toBe(400);
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/agent/chat',
+        payload: {
+          message: 'Antar ke Kemang naik mobil yang tercepat',
+          context: { vehicle: 'MOTOR', pref: 'ANTI_NYASAR', phase: 'plan' },
+        },
+      });
+      expect(res.statusCode).toBe(200);
+      const body = res.json();
+      expect(body.intent).toBe('SET_TRIP');
+      expect(body.destQuery.toLowerCase()).toContain('kemang');
+      expect(body.vehicle).toBe('CAR');
+      expect(body.pref).toBe('FASTEST');
+      expect(body.shouldPlan).toBe(true);
+    } finally {
+      await app.close();
+    }
+  });
 });

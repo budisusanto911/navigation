@@ -1,9 +1,11 @@
 import { existsSync } from 'node:fs';
+import { haversine } from '@nav/shared';
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import fastifyStatic from '@fastify/static';
 import websocket from '@fastify/websocket';
 import type { WebSocket } from 'ws';
+import { agentChatReqSchema } from '@nav/shared/schemas';
 import { AiClient } from './ai';
 import { Brain } from './brain';
 import type { Config } from './config';
@@ -64,6 +66,63 @@ export async function buildApp(cfg: Config, o: Overrides = {}) {
     api.post<{ Body: { url?: string } }>('/api/places/resolve-url', async (req, reply) => {
       const hit = await resolveMapsUrl(String(req.body?.url ?? '').slice(0, 500));
       return hit ?? reply.code(404).send({ error: 'not_resolved' });
+    });
+    api.post('/api/agent/chat', async (req, reply) => {
+      const parsed = agentChatReqSchema.safeParse(req.body);
+      if (!parsed.success) return reply.code(400).send({ error: 'invalid_request' });
+      const { recommendArea, recommendPlaces, ...res } = await brain.agentChat(parsed.data);
+      if (recommendPlaces?.length || recommendArea) {
+        const recs: NonNullable<typeof res.recommendations> = [];
+        const seen = new Set<string>();
+        const areaHits = recommendArea ? await places.search(recommendArea).catch(() => []) : [];
+        const areaCenter = areaHits[0] ? { lat: areaHits[0].lat, lng: areaHits[0].lng } : null;
+        const nearArea = (hit: { lat: number; lng: number }) => !areaCenter || haversine(areaCenter, hit) <= 120_000;
+        const tryAdd = (label: string, hit: { label: string; lat: number; lng: number }, category?: string, note?: string) => {
+          if (!nearArea(hit)) return;
+          const key = `${hit.lat.toFixed(4)},${hit.lng.toFixed(4)}`;
+          if (seen.has(key)) return;
+          seen.add(key);
+          recs.push({ label, address: hit.label, lat: hit.lat, lng: hit.lng, category, note });
+        };
+        if (recommendPlaces?.length) {
+          const resolved = await Promise.all(
+            recommendPlaces.map(async (p) => {
+              const area = p.area || recommendArea;
+              const q1 = area ? `${p.name} ${area}` : p.name;
+              const hits = await places.search(q1).catch(() => []);
+              let hit = hits.find(nearArea);
+              if (!hit && !area) hit = (await places.search(p.name).catch(() => []))[0];
+              return { p, hit };
+            }),
+          );
+          for (const { p, hit } of resolved) {
+            if (hit) tryAdd(p.name, hit, p.category, p.note);
+          }
+        }
+        if (!recs.length && areaHits.length) {
+          for (const h of areaHits.slice(0, 4)) {
+            tryAdd(h.label.split(',')[0] || h.label, h, 'Lokasi');
+          }
+        }
+        if (recs.length) {
+          // Best-effort Wikimedia Commons thumbnail for each verified coordinate (fast 1.5s cap)
+          await Promise.all(
+            recs.map(async (rec) => {
+              try {
+                const geoUrl = `https://commons.wikimedia.org/w/api.php?action=query&generator=geosearch&ggscoord=${rec.lat}|${rec.lng}&ggsradius=1000&gslimit=1&prop=imageinfo&iiprop=url&iiurlwidth=320&format=json`;
+                const r = await fetch(geoUrl, { headers: { 'user-agent': 'AI-Navigation/0.1' }, signal: AbortSignal.timeout(1500) });
+                if (!r.ok) return;
+                const d = (await r.json()) as { query?: { pages?: Record<string, { imageinfo?: Array<{ thumburl?: string; url?: string }> }> } };
+                const page = d.query?.pages ? Object.values(d.query.pages)[0] : undefined;
+                rec.photoUrl = page?.imageinfo?.[0]?.thumburl || page?.imageinfo?.[0]?.url;
+              } catch { /* optional photo */ }
+            }),
+          );
+          res.recommendations = recs;
+          res.quickReplies = recs.slice(0, 3).map((r) => `Ke ${r.label}`);
+        }
+      }
+      return res;
     });
   });
 
